@@ -13,6 +13,7 @@ from typing_extensions import Self
 from ._base_client import AsyncAPIClient, CallOptions, SyncAPIClient
 from ._constants import DEFAULT_MAX_RETRIES, VOICES_PATH
 from ._types import NOT_GIVEN, NotGiven, TimeoutLike
+from .resources.stt import STT, AsyncSTT
 from .resources.tts import TTS, AsyncTTS
 from .resources.voices import AsyncVoices, Voices
 
@@ -20,7 +21,7 @@ __all__ = ["AsyncBakbak", "Bakbak"]
 
 
 class Bakbak(SyncAPIClient):
-    """The Bakbak text-to-speech client.
+    """The Bakbak client: text to speech, speech to text and voices.
 
     Args:
         api_key: your API key. Defaults to the ``BAKBAK_API_KEY`` environment
@@ -45,9 +46,11 @@ class Bakbak(SyncAPIClient):
         client = Bakbak()
         audio = client.tts.generate(text="नमस्ते", voice_id="…", language="hi")
         audio.save("hello.wav")
+        print(client.stt.transcribe(file="hello.wav").transcript)
     """
 
     tts: TTS
+    stt: STT
     voices: Voices
 
     def __init__(
@@ -69,6 +72,7 @@ class Bakbak(SyncAPIClient):
             http_client=http_client,
         )
         self.tts = TTS(self)
+        self.stt = STT(self)
         self.voices = Voices(self)
 
     def with_options(
@@ -127,7 +131,7 @@ class Bakbak(SyncAPIClient):
 
 
 class AsyncBakbak(AsyncAPIClient):
-    """The Bakbak text-to-speech client for asyncio.
+    """The Bakbak client for asyncio.
 
     Takes the same arguments as :class:`Bakbak` (``http_client`` is an
     ``httpx.AsyncClient``).
@@ -141,6 +145,7 @@ class AsyncBakbak(AsyncAPIClient):
     """
 
     tts: AsyncTTS
+    stt: AsyncSTT
     voices: AsyncVoices
 
     def __init__(
@@ -162,6 +167,7 @@ class AsyncBakbak(AsyncAPIClient):
             http_client=http_client,
         )
         self.tts = AsyncTTS(self)
+        self.stt = AsyncSTT(self)
         self.voices = AsyncVoices(self)
 
     def with_options(

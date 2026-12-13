@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bakbak-python"
 dynamic = ["version"]
-description = "Official Python SDK for the Bakbak text-to-speech API by Raya"
+description = "Official Python SDK for the Bakbak speech API by Raya: text to speech and speech to text"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -16,7 +16,7 @@ dependencies = [
     "websockets>=14.2,<18",
     "typing-extensions>=4.10",
 ]
-keywords = ["bakbak", "raya", "tts", "text-to-speech", "speech", "voice", "hindi", "indic"]
+keywords = ["bakbak", "raya", "tts", "text-to-speech", "stt", "speech-to-text", "asr", "speech", "voice", "hindi", "indic"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

@@ -15,13 +15,20 @@ from typing_extensions import Required, TypedDict
 __all__ = [
     "Container",
     "Encoding",
+    "K1Options",
     "Language",
     "Model",
     "OutputFormat",
     "RequestDefaults",
+    "STTAudioFormat",
+    "STTLanguage",
+    "STTModel",
     "SampleRate",
     "SendParams",
+    "StreamParams",
+    "Style",
     "SynthesisParams",
+    "TranscriptionParams",
     "Voice",
 ]
 
@@ -88,6 +95,68 @@ class SendParams(RequestDefaults, total=False):
     defaults of the context and of the WebSocket."""
 
     text: Required[str]
+
+
+# Speech to text (BEHAVIOR.md §12).
+
+STTModel: TypeAlias = Literal["k1"] | str
+"""A speech-to-text model. ``k1`` is the one the SDK uses unless told otherwise."""
+
+STTLanguage: TypeAlias = (
+    Literal["as", "bn", "en", "gu", "hi", "kn", "ml", "mr", "or", "pa", "ta", "te"] | str
+)
+"""A language k1 transcribes. Any other is refused with a 422."""
+
+Style: TypeAlias = Literal["formatted", "mixed", "native", "auto"] | str
+"""k1's output style. ``formatted`` (the default) has punctuation, digits and
+amounts like ₹7,000, and English words in Latin script."""
+
+STTAudioFormat: TypeAlias = Literal["pcm_s16le", "pcm_f32le", "mulaw", "alaw"] | str
+"""The encoding of a real-time stream's audio. Telephone audio can be sent as
+it is: ``mulaw`` or ``alaw`` at 8000 Hz."""
+
+
+class TranscriptionParams(TypedDict, total=False):
+    """The fields of ``stt.transcribe``, besides the file."""
+
+    model: STTModel
+    """``k1`` (the default the SDK sends)."""
+    language: STTLanguage
+    """The audio's language, if known."""
+    style: Style
+
+
+class K1Options(TypedDict, total=False):
+    """The ``k1`` block of a real-time stream's start message. Other keys the
+    model accepts may be added as well."""
+
+    style: Style
+    events: bool
+    """Also send ``speech_start``, ``utterance`` and ``turn`` messages, which
+    arrive as ``ModelEvent`` events."""
+
+
+class StreamParams(TypedDict, total=False):
+    """The start message of a real-time stream, in its wire names."""
+
+    model: STTModel
+    """``k1`` (the default)."""
+    audio_format: STTAudioFormat
+    """``pcm_s16le`` (the default), ``pcm_f32le``, ``mulaw`` or ``alaw``."""
+    sample_rate: int
+    """8000 to 48000 Hz; 16000 by default."""
+    num_channels: int
+    """1 (the default) or 2, interleaved; two are mixed down."""
+    language_hints: list[STTLanguage]
+    """Languages you expect. Without hints any language is accepted."""
+    language_hints_strict: bool
+    """True: only the hinted languages. The server's default is true with one
+    hint and false otherwise."""
+    enable_endpoint_detection: bool
+    """True: an ``EndOfTurn`` event at each end of a turn (k1's turn detector)."""
+    max_endpoint_delay_ms: int
+    """500 to 3000: the longest wait before an end of turn (default 2000)."""
+    k1: K1Options
 
 
 @dataclass(slots=True)
