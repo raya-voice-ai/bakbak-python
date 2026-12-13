@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/), and entries after 1.0.0rc1 are
 written by release-please from the commit history.
 
+## [1.0.0-rc.6](https://github.com/raya-voice-ai/bakbak-python/compare/v1.0.0-rc.5...v1.0.0-rc.6) (2026-12-13)
+
+
+### Features
+
+* speech to text with k1: client.stt.transcribe() for whole files and client.stt.stream() for real time, reconnecting without losing words ([163d17b](https://github.com/raya-voice-ai/bakbak-python/commit/163d17bf8ab087b8ad356245324f01cb4cd95261))
+
 ## [1.0.0-rc.5](https://github.com/raya-voice-ai/bakbak-python/compare/v1.0.0-rc.4...v1.0.0-rc.5) (2026-11-22)
 
 
