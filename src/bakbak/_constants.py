@@ -41,3 +41,17 @@ WS_CLOSE_TIMEOUT = 1.0
 # A connection that stayed open this long counts as healthy even if it never
 # received a message, so dropping it does not count as a failed reconnect.
 WS_HEALTHY_AFTER = 10.0
+
+# Speech to text (BEHAVIOR.md §12).
+TRANSCRIBE_PATH = "/transcribe"
+STT_STREAM_PATH = "/v1/speech-to-text/stream"
+STT_MODEL = "k1"
+# The start message's audio defaults: the client measures audio in these units.
+STT_AUDIO_FORMAT = "pcm_s16le"
+STT_SAMPLE_RATE = 16000
+STT_CHANNELS = 1
+# §12.5: ping when nothing was sent or received for this long; no answer for
+# twice as long is a dead connection.
+STT_HEARTBEAT_INTERVAL = 5.0
+# §12.4: audio kept for resending after a reconnect, at most.
+STT_REPLAY_LIMIT_SECONDS = 30

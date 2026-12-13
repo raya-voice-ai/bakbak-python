@@ -167,6 +167,16 @@ class MockHTTPServer:
             self.failures.append(f"{where}: path {handler.path}")
         actual_headers = {k.lower(): v for k, v in handler.headers.items()}
         self.failures += subset_mismatches(expected.get("headers", {}), actual_headers, where)
+        if "multipart" in expected:
+            try:
+                fields, file = parse_multipart(handler.headers.get("Content-Type", ""), raw)
+            except Exception as exc:
+                self.failures.append(f"{where}: the body is not a form: {exc!r}")
+                return
+            if fields != expected["multipart"]["fields"]:
+                self.failures.append(f"{where}: fields {fields!r}")
+            if file != expected["multipart"]["file"]:
+                self.failures.append(f"{where}: file part {file!r}")
         if "json" in expected:
             try:
                 body = json.loads(raw)
@@ -321,3 +331,141 @@ class MockWSServer:
             assert self.accepted == expected_connections, (
                 f"client opened {self.accepted} connections, expected {expected_connections}"
             )
+
+
+# Speech-to-text
+
+
+def stt_pattern(start: int, length: int) -> bytes:
+    """The audio of every stream scenario: the byte at position p is p % 251."""
+    return bytes((p % 251) for p in range(start, start + length))
+
+
+def parse_multipart(content_type: str, body: bytes) -> tuple[list[list[str]], dict[str, Any]]:
+    """The non-file fields (in order) and the ``file`` part of a form."""
+    import email.parser
+    import email.policy
+    import hashlib
+
+    message = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
+        b"Content-Type: " + content_type.encode("latin-1") + b"\r\n\r\n" + body
+    )
+    assert message.is_multipart(), "the body is not multipart"
+    fields: list[list[str]] = []
+    file: dict[str, Any] = {}
+    for part in message.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        payload = part.get_payload(decode=True)
+        assert isinstance(payload, bytes)
+        if name == "file":
+            file = {
+                "filename": part.get_filename(),
+                "content_type": part.get_content_type(),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+        else:
+            fields.append([str(name), payload.decode("utf-8")])
+    return fields, file
+
+
+class MockSTTServer(MockWSServer):
+    """Runs a speech-to-text stream scenario's scripted connections."""
+
+    async def _next(self, ws: ServerConnection, here: str) -> str | bytes | None:
+        try:
+            return await asyncio.wait_for(ws.recv(), 5)
+        except asyncio.TimeoutError:
+            self.failures.append(f"{here}: no message within 5 s")
+            return None
+
+    async def _expect_text(self, ws: ServerConnection, here: str) -> Any:
+        raw = await self._next(ws, here)
+        if raw is None:
+            return None
+        if not isinstance(raw, str):
+            self.failures.append(f"{here}: a binary message of {len(raw)} bytes, expected text")
+            return None
+        return raw
+
+    async def _handler(self, ws: ServerConnection) -> None:
+        index = self._index[id(ws)]
+        where = f"connection #{index + 1}"
+        script = self.connections[index]["script"]
+        leftover = b""
+        for n, step in enumerate(script):
+            here = f"{where} step {n + 1}"
+            try:
+                if "recv_start" in step or "recv" in step:
+                    expected = step.get("recv_start", step.get("recv"))
+                    raw = await self._expect_text(ws, here)
+                    if raw is None:
+                        return
+                    try:
+                        message = json.loads(raw)
+                    except ValueError:
+                        self.failures.append(f"{here}: {raw!r} is not JSON")
+                        return
+                    if message != expected:
+                        self.failures.append(f"{here}: {message!r} != {expected!r}")
+                elif "recv_end" in step:
+                    raw = await self._expect_text(ws, here)
+                    if raw is None:
+                        return
+                    if raw != "":
+                        self.failures.append(f"{here}: {raw!r}, expected the empty end message")
+                elif "recv_audio" in step:
+                    spec = step["recv_audio"]
+                    want, limit = spec["bytes"], spec.get("max_message")
+                    got = bytearray(leftover)
+                    while len(got) < want:
+                        raw = await self._next(ws, here)
+                        if raw is None:
+                            return
+                        if isinstance(raw, str):
+                            self.failures.append(
+                                f"{here}: text {raw!r} after {len(got)} of {want} audio bytes"
+                            )
+                            return
+                        if limit is not None and len(raw) > limit:
+                            self.failures.append(f"{here}: a message of {len(raw)} bytes")
+                        got += raw
+                    data, leftover = bytes(got[:want]), bytes(got[want:])
+                    expected_audio = stt_pattern(spec["from"], want)
+                    if data != expected_audio:
+                        at = next(i for i in range(want) if data[i] != expected_audio[i])
+                        self.failures.append(
+                            f"{here}: audio differs at byte {at} (stream position "
+                            f"{spec['from'] + at}): got {data[at]}, expected {expected_audio[at]}"
+                        )
+                elif "send" in step:
+                    await ws.send(json.dumps(step["send"], ensure_ascii=False))
+                elif "close" in step:
+                    await ws.close(step["close"]["code"], step["close"].get("reason", ""))
+                    return
+                elif step.get("drop"):
+                    ws.transport.abort()
+                    return
+                elif "expect_close" in step:
+                    code = step["expect_close"]["code"]
+
+                    async def drain() -> None:
+                        while True:
+                            await ws.recv()
+
+                    try:
+                        await asyncio.wait_for(drain(), 5)
+                    except asyncio.TimeoutError:
+                        self.failures.append(f"{here}: the client did not close within 5 s")
+                    except ConnectionClosed as exc:
+                        got_code = exc.rcvd.code if exc.rcvd is not None else None
+                        if got_code != code:
+                            self.failures.append(f"{here}: closed with {got_code}, expected {code}")
+                    return
+            except ConnectionClosed:
+                self.failures.append(f"{here}: the client closed the connection")
+                return
+        try:
+            while True:  # later client messages are ignored
+                await ws.recv()
+        except ConnectionClosed:
+            pass

@@ -12,6 +12,7 @@ deployment may serve each model one request at a time, and an overlap gets a
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import time
@@ -177,3 +178,80 @@ def test_websocket_sync(client: Bakbak) -> None:
         result = handle.result(timeout=30)
     assert len(audio) == result.audio_bytes > 0
     assert not any(isinstance(e, Cancelled) for e in ctx.events())
+
+
+# Speech to text (k1). The audio is Bakbak's own speech, 16 kHz 16-bit mono.
+
+STT_FORMAT: OutputFormat = {"container": "wav", "encoding": "pcm_s16le", "sample_rate": 16000}
+STT_WORDS = ("पैकेज", "डिलीवरी", "धन्यवाद", "एजेंट", "समय")
+
+
+def _speech(client: Bakbak) -> bytes:
+    return client.tts.generate(text=LONGER, **REQUEST, output_format=STT_FORMAT).data
+
+
+def _pcm(wav: bytes) -> bytes:
+    with wave.open(io.BytesIO(wav)) as w:
+        assert (w.getframerate(), w.getsampwidth(), w.getnchannels()) == (16000, 2, 1)
+        return w.readframes(w.getnframes())
+
+
+def test_stt_transcribe_file(client: Bakbak) -> None:
+    wav = _speech(client)
+    result = client.stt.transcribe(file=wav, language=LANGUAGE)
+    assert result.request_id
+    assert result.status == "success"
+    assert any(word in result.transcript for word in STT_WORDS), result.body
+    assert (result.duration_ms or 0) > 1000
+    assert result.segments
+
+
+async def test_stt_stream_real_time() -> None:
+    with Bakbak() as sync_client:
+        pcm = _pcm(_speech(sync_client))
+    client = AsyncBakbak()
+    started = time.monotonic()
+    first: float | None = None
+    async with client.stt.stream(
+        language_hints=[LANGUAGE], enable_endpoint_detection=True
+    ) as stream:
+        connected = time.monotonic() - started
+
+        async def feed() -> None:
+            for i in range(0, len(pcm), 640):  # 20 ms frames, twice real time
+                await stream.send(pcm[i : i + 640])
+                await asyncio.sleep(0.01)
+            await stream.finalize()
+            await stream.end()
+
+        task = asyncio.create_task(feed())
+        events = []
+        async for event in stream:
+            if first is None and event.type == "transcript" and (event.final or event.partial):
+                first = time.monotonic() - started
+            events.append(event)
+        await task
+    await client.close()
+    types = [e.type for e in events]
+    assert types[-1] == "finished"
+    assert "finalized" in types
+    assert any(word in stream.transcript for word in STT_WORDS), stream.transcript
+    assert first is not None
+    print(f"\nstt stream: connected in {connected * 1000:.0f} ms, first text at {first:.2f} s")
+
+
+def test_stt_stream_sync_send_from_a_thread(client: Bakbak) -> None:
+    import threading
+
+    pcm = _pcm(_speech(client))
+    with client.stt.stream(language_hints=[LANGUAGE]) as stream:
+
+        def feed() -> None:
+            for i in range(0, len(pcm), 3200):
+                stream.send(pcm[i : i + 3200])
+            stream.end()
+
+        threading.Thread(target=feed).start()
+        events = list(stream)
+    assert events[-1].type == "finished"
+    assert any(word in stream.transcript for word in STT_WORDS), stream.transcript

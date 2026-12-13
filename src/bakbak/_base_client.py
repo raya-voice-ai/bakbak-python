@@ -44,6 +44,7 @@ from ._models import Audio
 from ._retry import retry_delay
 from ._sse import SSEDecoder
 from ._streaming import OpenStream, decode_audio, parse_events
+from ._stt.models import Segment, Transcription
 from ._types import NotGiven, Timeout, TimeoutLike, coerce_timeout
 from ._utils import as_mapping, client_header, logger, user_agent, websocket_url
 from .audio import wav_format
@@ -145,6 +146,60 @@ def _voices(response: httpx.Response, content: bytes) -> list[Voice]:
             )
         )
     return voices
+
+
+def _transcription(response: httpx.Response, content: bytes) -> Transcription:
+    request_id = response.headers.get("x-request-id")
+    try:
+        body = as_mapping(json.loads(content))
+    except ValueError:
+        body = None
+    transcript = body.get("transcript") if body is not None else None
+    if body is None or not isinstance(transcript, str):
+        raise APIError(
+            "The API returned a transcription the SDK cannot read.",
+            status=response.status_code,
+            request_id=request_id,
+            body=body,
+        )
+    segments: list[Segment] = []
+    entries = body.get("segments")
+    if isinstance(entries, list):
+        for item in cast("list[object]", entries):
+            entry = as_mapping(item)
+            if entry is None:
+                continue
+            text = entry.get("text")
+            language = entry.get("language")
+            segments.append(
+                Segment(
+                    start_ms=_json_int(entry.get("start_ms")),
+                    end_ms=_json_int(entry.get("end_ms")),
+                    text=text if isinstance(text, str) else "",
+                    language=language if isinstance(language, str) else None,
+                )
+            )
+    status = body.get("status")
+    language = body.get("language")
+    return Transcription(
+        transcript=transcript,
+        status=status if isinstance(status, str) else None,
+        language=language if isinstance(language, str) else None,
+        duration_ms=_json_int(body.get("duration_ms")),
+        segments=segments,
+        request_id=request_id,
+        body=body,
+    )
+
+
+def _json_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return round(value)
+    return None
 
 
 def filter_voices(voices: list[Voice], model: str | None, language: str | None) -> list[Voice]:
@@ -308,10 +363,12 @@ class _BaseClient:
     def _identity_headers(self) -> dict[str, str]:
         return {"X-API-Key": self.api_key, "X-Bakbak-Client": client_header()}
 
-    def _headers(self, options: CallOptions, *, accept: str, has_body: bool) -> dict[str, str]:
+    def _headers(
+        self, options: CallOptions, *, accept: str, content_type: str | None
+    ) -> dict[str, str]:
         headers = {"User-Agent": user_agent(), "Accept": accept, **self._identity_headers()}
-        if has_body:
-            headers["Content-Type"] = "application/json"
+        if content_type is not None:
+            headers["Content-Type"] = content_type
         headers.update(self._default_headers)
         if options.extra_headers:
             headers.update(options.extra_headers)
@@ -412,8 +469,11 @@ class SyncAPIClient(_BaseClient):
         accept: str,
         options: CallOptions,
         handle: Callable[[httpx.Response, float | None], T],
+        content_type: str = "application/json",
     ) -> tuple[T, httpx.Response, int]:
-        headers = self._headers(options, accept=accept, has_body=body is not None)
+        headers = self._headers(
+            options, accept=accept, content_type=content_type if body is not None else None
+        )
         deadline = self._deadline(options)
         url = self.base_url + path
         retries = 0
@@ -509,6 +569,19 @@ class SyncAPIClient(_BaseClient):
             raise failure
         return _voices(response, content)
 
+    @staticmethod
+    def _read_transcription(response: httpx.Response, deadline: float | None) -> Transcription:
+        failure: BakbakError | None = None
+        content = b""
+        try:
+            content = response.read()
+        except httpx.HTTPError as exc:
+            # No audio was delivered (§12.2): a broken body is retried.
+            failure = _transport_error(exc, "while reading the transcription")
+        if failure is not None:
+            raise failure
+        return _transcription(response, content)
+
 
 class AsyncAPIClient(_BaseClient):
     """The asynchronous HTTP core."""
@@ -555,8 +628,11 @@ class AsyncAPIClient(_BaseClient):
         accept: str,
         options: CallOptions,
         handle: Callable[[httpx.Response, float | None], Awaitable[T]],
+        content_type: str = "application/json",
     ) -> tuple[T, httpx.Response, int]:
-        headers = self._headers(options, accept=accept, has_body=body is not None)
+        headers = self._headers(
+            options, accept=accept, content_type=content_type if body is not None else None
+        )
         deadline = self._deadline(options)
         url = self.base_url + path
         retries = 0
@@ -649,3 +725,18 @@ class AsyncAPIClient(_BaseClient):
         if failure is not None:
             raise failure
         return _voices(response, content)
+
+    @staticmethod
+    async def _read_transcription(
+        response: httpx.Response, deadline: float | None
+    ) -> Transcription:
+        failure: BakbakError | None = None
+        content = b""
+        try:
+            content = await response.aread()
+        except httpx.HTTPError as exc:
+            # No audio was delivered (§12.2): a broken body is retried.
+            failure = _transport_error(exc, "while reading the transcription")
+        if failure is not None:
+            raise failure
+        return _transcription(response, content)

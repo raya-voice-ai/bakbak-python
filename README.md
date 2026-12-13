@@ -1,17 +1,21 @@
 # Bakbak Python SDK
 
-The official Python client for the **Bakbak text-to-speech API** by Raya: natural
+The official Python client for the **Bakbak speech API** by Raya: natural
 speech in Hindi, English and other Indian languages, as whole files, as a stream,
-or over a WebSocket built for voice agents.
+or over a WebSocket built for voice agents; and speech to text with k1, from
+whole files or in real time.
 
 - Sync (`Bakbak`) and asyncio (`AsyncBakbak`) clients with identical surfaces
 - Whole files, Server-Sent Events streams, and a multiplexed WebSocket
+- Speech to text with k1: whole files, and a real-time stream that reconnects
+  by itself and sends again the audio that was not final yet
 - Sentence segmentation for LLM token streams, built in
 - Automatic, safe retries: never after audio has been delivered
 - Typed throughout (`py.typed`), with three runtime dependencies: `httpx`, `websockets`, `typing-extensions`
 
 Documentation: [Python SDK guide](https://docs.bakbak.si/sdks/python) ·
 [WebSocket API reference](https://docs.bakbak.si/text-to-speech/websocket) ·
+[Speech to text](https://docs.bakbak.si/speech-to-text/overview) ·
 [Errors](https://docs.bakbak.si/text-to-speech/errors)
 
 ## Install
@@ -250,6 +254,90 @@ read that simply has no text, such as one that only calls tools (or yields
 
 See [`examples/llm_streaming.py`](https://github.com/raya-voice-ai/bakbak-python/blob/main/examples/llm_streaming.py).
 
+## Speech to text
+
+### Whole files
+
+```python
+result = client.stt.transcribe(file="call.wav", language="hi")
+print(result.transcript)
+for segment in result.segments:
+    print(segment.start_ms, segment.end_ms, segment.text)
+```
+
+`file` is a path, bytes, or a file object opened in binary mode: WAV or MP3, up
+to 32 MiB. `language` is optional (k1 detects it), and `style` picks the
+script: `"formatted"` (the default), `"mixed"`, `"native"` or `"auto"`. The
+result also has `language`, `duration_ms` and `request_id`. Requests are retried
+like the text-to-speech ones (§4 of BEHAVIOR.md), and `AsyncBakbak` reads a path
+off the event loop.
+
+### Real time
+
+`client.stt.stream()` opens `/v1/speech-to-text/stream`. Send raw audio as it
+is captured, and read events as they arrive:
+
+```python
+import asyncio
+from bakbak import AsyncBakbak
+
+
+async def main() -> None:
+    client = AsyncBakbak()
+    async with client.stt.stream(
+        sample_rate=16000,  # pcm_s16le, mono by default
+        language_hints=["hi", "en"],
+        enable_endpoint_detection=True,
+    ) as stream:
+
+        async def microphone() -> None:
+            async for frame in capture():  # 20 ms of 16 kHz 16-bit mono PCM at a time
+                await stream.send(frame)
+            await stream.end()
+
+        feeder = asyncio.create_task(microphone())
+        async for event in stream:
+            if event.type == "transcript":
+                print(event.final, end="", flush=True)  # final text never changes
+            elif event.type == "end_of_turn":
+                print()  # the speaker finished a turn
+        await feeder
+
+
+asyncio.run(main())
+```
+
+| Event | When |
+|---|---|
+| `Transcript` | new words: `final` (settled text), `partial` (words still being decided; each `partial` replaces the last), `tokens` with times on the stream's timeline |
+| `EndOfTurn` | the speaker finished a turn (with `enable_endpoint_detection`), with the turn's text |
+| `Finalized` | the answer to `stream.finalize()`: everything sent before it is final |
+| `Finished` | after `end()`, once the last words are final; then the stream closes |
+| `ModelEvent` | k1 events such as `speech_start`, with `k1={"events": True}` |
+
+The stream is built for long calls on real networks:
+
+- **It reconnects by itself.** If the connection drops, it opens a new one and
+  sends again the audio from the last final word on (up to 30 s): the words
+  being spoken when it dropped are not lost, final words are not repeated, and
+  event times stay on one timeline. A connection
+  that was working is reopened at once; repeated failures back off, then raise.
+- **A heartbeat finds dead connections.** When nothing has been sent or received
+  for `heartbeat_interval` (5 s), it pings; no answer within twice that, and it
+  reconnects. The ping also keeps a paused stream from the server's 20 s idle
+  limit.
+- **Audio is never held back.** Each `send` goes out at once, split into
+  messages of at most one second. While reconnecting, `send` returns at once
+  and the audio is sent when the connection is back.
+- Errors the server reports on the stream raise the same exceptions as HTTP
+  errors (for example `InsufficientCreditsError` when credits run out), from
+  `events()` after the events before them.
+
+`Bakbak` has the same stream with threads: `send()` from one thread and iterate
+the stream in another. `stream.close()` stops at once; `end()` and reading to
+`Finished` gets every word. See [`examples/stt_realtime.py`](https://github.com/raya-voice-ai/bakbak-python/blob/main/examples/stt_realtime.py) and
+[`examples/stt_file.py`](https://github.com/raya-voice-ai/bakbak-python/blob/main/examples/stt_file.py).
+
 ## Voices
 
 ```python
@@ -406,11 +494,15 @@ it; the server validates them.
   resampling and transcoding (see [`examples/telephony.py`](https://github.com/raya-voice-ai/bakbak-python/blob/main/examples/telephony.py)).
 - **Keep the event loop free.** `send_stream` reads a sync iterable on the event
   loop; pass an async iterable from an async LLM client.
+- **Open speech-to-text streams early.** `await stream.connect()` (or `async
+  with`) before the caller speaks, and send audio as it is captured, 20 to 100 ms
+  at a time: the stream never waits to fill a message. For phone calls send
+  8 kHz `mulaw` as is (`audio_format="mulaw", sample_rate=8000`).
 
 ## Logging
 
 The SDK logs to `logging.getLogger("bakbak")` at DEBUG level only: request ids,
-statuses, timings and sizes. It never logs the API key or any text.
+statuses, timings and sizes. It never logs the API key, any text or any transcript.
 
 ```python
 import logging
@@ -423,6 +515,8 @@ logging.getLogger("bakbak").setLevel(logging.DEBUG)
 
 - [Python SDK guide](https://docs.bakbak.si/sdks/python)
 - [WebSocket API reference](https://docs.bakbak.si/text-to-speech/websocket)
+- [Speech to text](https://docs.bakbak.si/speech-to-text/overview) ·
+  [Real-time streaming](https://docs.bakbak.si/speech-to-text/streaming)
 - [Errors and error codes](https://docs.bakbak.si/text-to-speech/errors)
 - [`examples/`](https://github.com/raya-voice-ai/bakbak-python/tree/main/examples): runnable scripts for each feature
 - [`conformance/BEHAVIOR.md`](https://github.com/raya-voice-ai/bakbak-python/blob/main/conformance/BEHAVIOR.md): the behaviour
